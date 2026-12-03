@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Wall Sketch — AR tracing guide</title>
+<style>
+  :root{
+    --ink:#0b0b0d; --paper:#f4efe4; --gold:#c8963e;
+    --muted:#8b8578; --green:#5fd38a;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{
+    margin:0; height:100%; overflow:hidden; background:var(--ink); color:var(--paper);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    -webkit-user-select:none; user-select:none;
+  }
+  canvas{position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none}
+
+  /* ---------- start screen ---------- */
+  #start{
+    position:fixed; inset:0; z-index:30; overflow-y:auto;
+    background:var(--ink); padding:28px 22px calc(28px + env(safe-area-inset-bottom));
+    display:flex; flex-direction:column; gap:18px;
+  }
+  #start.hidden{display:none}
+  h1{font:600 22px/1.3 Georgia,serif; margin:0; color:var(--gold)}
+  .lede{color:var(--muted); font-size:13.5px; margin:0}
+  .field{display:flex; flex-direction:column; gap:8px}
+  .field label{font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted)}
+  .drop{
+    border:1.5px dashed rgba(200,150,62,.45); border-radius:6px; padding:26px 16px;
+    text-align:center; color:var(--muted); font-size:13.5px; background:rgba(255,255,255,.02);
+  }
+  .drop.has{border-style:solid; border-color:rgba(95,211,138,.5); color:var(--paper)}
+  .drop img{max-width:100%; max-height:150px; display:block; margin:10px auto 0; border-radius:3px}
+  input[type=file]{display:none}
+  .btn{
+    width:100%; padding:17px; border:0; border-radius:5px; font:600 16px/1 inherit;
+    background:var(--gold); color:var(--ink); cursor:pointer;
+  }
+  .btn:disabled{background:#312c22; color:#6f6858}
+  .btn.ghost{background:transparent; border:1.5px solid rgba(244,239,228,.25); color:var(--paper); font-weight:500; font-size:14px}
+  .note{font-size:12px; color:#6f6858; line-height:1.6}
+
+  /* ---------- in-AR HUD ---------- */
+  #hud{position:fixed; inset:0; z-index:20; display:none; pointer-events:none}
+  #hud.on{display:block}
+
+  #tip{
+    position:absolute; left:50%; transform:translateX(-50%);
+    top:calc(16px + env(safe-area-inset-top));
+    background:rgba(11,11,13,.82); border:1px solid rgba(200,150,62,.35);
+    padding:9px 16px; border-radius:20px; font-size:13px; white-space:nowrap;
+    max-width:calc(100% - 32px); overflow:hidden; text-overflow:ellipsis;
+  }
+  #tip.good{border-color:rgba(95,211,138,.55); color:var(--green)}
+
+  #reticle{
+    position:absolute; left:50%; top:50%; width:16px; height:16px; margin:-8px 0 0 -8px;
+    border-radius:50%; border:2px solid rgba(244,239,228,.6);
+  }
+  #reticle.good{border-color:var(--green); background:rgba(95,211,138,.28)}
+
+  /* bottom sheet */
+  #panel{
+    position:absolute; left:0; right:0; bottom:0; pointer-events:auto;
+    background:rgba(11,11,13,.94); border-top:1px solid rgba(200,150,62,.3);
+    padding:12px 16px calc(14px + env(safe-area-inset-bottom));
+    display:flex; flex-direction:column; gap:11px;
+    transition:transform .22s ease;
+    max-height:76vh; overflow-y:auto;
+  }
+  #panel.up{transform:translateY(calc(100% - 52px))}
+  #panel.up .rows{display:none}
+  #grab{
+    display:flex; align-items:center; justify-content:space-between;
+    font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted);
+    padding-bottom:4px; cursor:pointer;
+  }
+  #grab b{color:var(--gold); font-weight:600; letter-spacing:.02em; text-transform:none; font-size:13px}
+
+  .row{display:grid; grid-template-columns:64px 1fr 46px; gap:10px; align-items:center}
+  .row span:first-child{font-size:12px; color:var(--muted)}
+  .row output{font-size:12px; text-align:right; color:var(--paper); font-variant-numeric:tabular-nums}
+  input[type=range]{
+    -webkit-appearance:none; width:100%; height:26px; background:transparent; margin:0;
+  }
+  input[type=range]::-webkit-slider-runnable-track{
+    height:3px; background:rgba(244,239,228,.22); border-radius:2px;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none; width:22px; height:22px; margin-top:-9.5px;
+    border-radius:50%; background:var(--gold); border:2px solid var(--ink);
+  }
+  .toggles{display:flex; gap:9px; flex-wrap:wrap}
+  .tog{
+    flex:1 1 auto; padding:11px 14px; border-radius:5px; font:500 13px/1 inherit;
+    background:rgba(255,255,255,.05); border:1px solid rgba(244,239,228,.16);
+    color:var(--muted); cursor:pointer; white-space:nowrap;
+  }
+  .tog.on{background:rgba(200,150,62,.18); border-color:rgba(200,150,62,.6); color:var(--paper)}
+  .tog.wide{flex-basis:100%}
+  #empty{position:absolute; inset:0; display:none; align-items:center; justify-content:center;
+    text-align:center; padding:30px; color:var(--muted); font-size:14px; line-height:1.7}
+</style>
+</head>
+<body>
+
+<canvas id="gl"></canvas>
+
+<!-- ============ START SCREEN ============ -->
+<div id="start">
+  <div>
+    <h1>Wall Sketch</h1>
+    <p class="lede">Put a picture on a wall at real size, so you can trace it.</p>
+  </div>
+
+  <div class="field">
+    <label>1 — Your picture</label>
+    <div class="drop" id="drop">
+      Tap to choose an image
+      <img id="preview" alt="" hidden>
+    </div>
+    <input type="file" id="file" accept="image/*">
+  </div>
+
+  <div class="field">
+    <label>2 — Start</label>
+    <button class="btn" id="go" disabled>Start AR</button>
+  </div>
+
+  <p class="note">
+    Needs Chrome on an Android phone. The picture is placed where you point,
+    then you nudge it until it lines up with your wall. Your settings are saved.
+  </p>
+</div>
+
+<!-- ============ IN-AR HUD ============ -->
+<div id="hud">
+  <div id="tip">Aim at the wall and tap to place</div>
+  <div id="reticle"></div>
+  <div id="empty">No picture loaded.</div>
+
+  <div id="panel">
+    <div id="grab"><span>Adjust</span><b id="toggle">Hide</b></div>
+    <div class="rows" id="rows">
+      <div class="row"><span>Size</span><input type="range" id="s-scale" min="10" max="400" value="150"><output id="o-scale"></output></div>
+      <div class="row"><span>Distance</span><input type="range" id="s-dist" min="30" max="500" value="150"><output id="o-dist"></output></div>
+      <div class="row"><span>Turn</span><input type="range" id="s-yaw" min="-45" max="45" value="0"><output id="o-yaw"></output></div>
+      <div class="row"><span>Up / down</span><input type="range" id="s-height" min="-150" max="150" value="0"><output id="o-height"></output></div>
+      <div class="row"><span>See-through</span><input type="range" id="s-op" min="5" max="100" value="55"><output id="o-op"></output></div>
+      <div class="toggles">
+        <button class="tog on" id="t-knock">White → clear</button>
+        <button class="tog" id="t-place">Place here</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.136.0/build/three.min.js"></script>
+<script>
+"use strict";
+
+/* =========================================================================
+   Wall Sketch — a picture placed on a real wall, at real size.
+
+   In plain terms, it does four things:
+     1. loads your image and turns its white background see-through
+     2. starts an AR session so the phone knows where it is in the room
+     3. drops the picture a set distance in front of you, standing upright
+     4. lets you nudge it, and remembers your settings next time
+   ========================================================================= */
+
+const $ = id => document.getElementById(id);
+const KEY = "wallsketch.v1";
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+
+/* ---------- saved settings ---------- */
+const DEFAULTS = {
+  scale: 150,      // 1.0 = one metre wide
+  dist: 150,       // how far in front of you it lands
+  yaw: 0,
+  height: 0,
+  opacity: 55,
+  knockout: true
+};
+
+let settings = Object.assign({}, DEFAULTS);
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (saved) settings = Object.assign(settings, saved);
+} catch (e) { /* first run, ignore */ }
+
+function saveSettings() {
+  try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch (e) {}
+}
+
+/* ---------- image handling ---------- */
+let sketchCanvas = null;     // processed picture, ready for the texture
+let sketchAspect = 1;        // width / height
+
+const drop = $("drop"), fileInput = $("file"), preview = $("preview"), goBtn = $("go");
+
+drop.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", e => {
+  const f = e.target.files && e.target.files[0];
+  if (f) loadImageFile(f);
+});
+
+// drag and drop also works on desktop
+["dragover", "drop"].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault();
+  if (ev === "drop" && e.dataTransfer.files[0]) loadImageFile(e.dataTransfer.files[0]);
+}));
+
+function loadImageFile(file) {
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    sketchAspect = img.width / img.height;
+    sketchCanvas = settings.knockout ? knockOutWhite(img) : plainCanvas(img);
+    preview.src = sketchCanvas.toDataURL("image/png");
+    preview.hidden = false;
+    drop.classList.add("has");
+    drop.firstChild.textContent = "Picture loaded. Tap to change.";
+    goBtn.disabled = false;
+    URL.revokeObjectURL(url);
+    if (placed) applyTexture();
+  };
+  img.onerror = () => { drop.firstChild.textContent = "Could not read that file. Try another."; };
+  img.src = url;
+}
+
+function plainCanvas(img) {
+  const c = document.createElement("canvas");
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  c.getContext("2d").drawImage(img, 0, 0);
+  return c;
+}
+
+/* White becomes transparent, dark ink stays. This is what makes a pencil
+   sketch usable on a wall — you see the wall through it, not a white sheet. */
+function knockOutWhite(img) {
+  const c = plainCanvas(img);
+  const ctx = c.getContext("2d");
+  const data = ctx.getImageData(0, 0, c.width, c.height);
+  const px = data.data;
+  for (let i = 0; i < px.length; i += 4) {
+    const lum = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / 255;
+    px[i + 3] = Math.round((1 - lum) * 255 * (px[i + 3] / 255));
+  }
+  ctx.putImageData(data, 0, 0);
+  return c;
+}
+
+/* =========================================================================
+   Three.js scene
+   ========================================================================= */
+let renderer, scene, camera, xrCamera, plane, texture;
+let placed = false;
+let basePos = new THREE.Vector3();
+let baseQuat = new THREE.Quaternion();
+let pendingPlaceAt = null;   // set by a tap, applied inside the render loop
+
+function buildScene() {
+  renderer = new THREE.WebGLRenderer({ canvas: $("gl"), alpha: true, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.xr.enabled = true;
+  renderer.xr.setReferenceSpaceType("local");
+
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 100);
+
+  // the picture is a flat mesh; MeshBasicMaterial means it is never shaded,
+  // so it reads at full brightness no matter what colour the wall is
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const mat = new THREE.MeshBasicMaterial({
+    transparent: true, opacity: settings.opacity / 100,
+    side: THREE.DoubleSide, depthWrite: false
+  });
+  plane = new THREE.Mesh(geo, mat);
+  plane.visible = false;
+  scene.add(plane);
+}
+
+function applyTexture() {
+  if (!sketchCanvas) return;
+  if (texture) texture.dispose();
+  texture = new THREE.CanvasTexture(sketchCanvas);
+  texture.encoding = THREE.sRGBEncoding;
+  texture.minFilter = THREE.LinearFilter;
+  plane.material.map = texture;
+  plane.material.needsUpdate = true;
+  updatePlaneShape();
+}
+
+function updatePlaneShape() {
+  if (!plane) return;
+  const w = settings.scale / 100;          // metres
+  const h = w / sketchAspect;
+  plane.scale.set(w, h, 1);
+  plane.material.opacity = settings.opacity / 100;
+}
+
+/* Work out where the picture should sit, from the camera and the sliders. */
+function recomputeTransform() {
+  if (!placed) return;
+  const yawRad = settings.yaw * Math.PI / 180;
+  const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, yawRad);
+  plane.quaternion.copy(q).multiply(baseQuat);      // world-space turn, then base facing
+  plane.position.copy(basePos);
+  plane.position.y += settings.height / 100;
+}
+
+/* Place the picture `dist` metres ahead along the view ray, standing upright. */
+function placeFromCamera() {
+  const p = new THREE.Vector3().setFromMatrixPosition(xrCamera.matrixWorld);
+  const q = new THREE.Quaternion().setFromRotationMatrix(xrCamera.matrixWorld);
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(q).normalize();
+
+  basePos.copy(p).add(dir.multiplyScalar(settings.dist / 100));
+
+  // face the viewer: a plane's normal is +Z, and lookAt() aims +Z at the target
+  const holder = new THREE.Object3D();
+  holder.position.copy(basePos);
+  holder.lookAt(p);
+  baseQuat.copy(holder.quaternion);
+
+  placed = true;
+  plane.visible = true;
+  recomputeTransform();
+  updatePlaneShape();
+  $("tip").textContent = "Nudge the sliders until it lines up with your wall";
+  $("tip").classList.add("good");
+}
+
+/* =========================================================================
+   AR session
+   ========================================================================= */
+let session = null, wakeLock = null, hitSource = null, viewerSpace = null;
+let hits = 0;
+
+async function startAR() {
+  goBtn.textContent = "Starting…";
+  goBtn.disabled = true;
+
+  try {
+    session = await navigator.xr.requestSession("immersive-ar", {
+      optionalFeatures: ["hit-test", "anchors", "dom-overlay", "light-estimation"],
+      domOverlay: { root: document.body }
+    });
+  } catch (err) {
+    goBtn.textContent = "Start AR";
+    goBtn.disabled = false;
+    alert("Could not start AR: " + (err && err.message ? err.message : err) +
+          "\n\nUse Chrome on an Android phone with Google Play Services for AR installed.");
+    return;
+  }
+
+  $("start").classList.add("hidden");
+  $("hud").classList.add("on");
+  $("empty").style.display = sketchCanvas ? "none" : "flex";
+
+  if (!renderer) buildScene();
+  await renderer.xr.setSession(session);
+  xrCamera = renderer.xr.getCamera();
+
+  try {
+    viewerSpace = await session.requestReferenceSpace("viewer");
+    hitSource = await session.requestHitTestSource({ space: viewerSpace });
+  } catch (e) { /* hit test is optional; placement works without it */ }
+
+  if (sketchCanvas) applyTexture();
+
+  // stop the screen turning off mid-demo
+  try {
+    if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
+  } catch (e) {}
+
+  session.addEventListener("end", onSessionEnd);
+  renderer.setAnimationLoop(render);
+}
+
+function onSessionEnd() {
+  $("hud").classList.remove("on");
+  $("start").classList.remove("hidden");
+  goBtn.textContent = "Start AR";
+  goBtn.disabled = !sketchCanvas;
+  placed = false;
+  plane.visible = false;
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+
+/* =========================================================================
+   Render loop
+   ========================================================================= */
+function render(time, frame) {
+  if (!renderer || !session) return;
+
+  // a tap sets this, and we act on it here so the camera matrix is current
+  if (pendingPlaceAt !== null) {
+    pendingPlaceAt = null;
+    placeFromCamera();
+  }
+
+  // refine the reticle using hit test when the phone can find a surface
+  let surfaceNow = false;
+  if (frame && hitSource) {
+    try {
+      const res = frame.getHitTestResults(hitSource);
+      surfaceNow = res.length > 0;
+      if (surfaceNow) hits++;
+    } catch (e) {}
+  }
+  $("reticle").classList.toggle("good", surfaceNow);
+  if (!placed) {
+    $("tip").textContent = surfaceNow
+      ? "Wall found. Tap to place"
+      : "Aim at the wall and tap to place";
+  }
+
+  renderer.render(scene, camera);
+}
+
+$("gl").addEventListener("pointerdown", e => {
+  if (!session) return;
+  if (!placed) { pendingPlaceAt = performance.now(); }
+});
+
+/* =========================================================================
+   Control panel
+   ========================================================================= */
+const sliders = [
+  ["s-scale", "o-scale", "scale", v => (v / 100).toFixed(2) + " m", updatePlaneShape],
+  ["s-dist",  "o-dist",  "dist",  v => (v / 100).toFixed(2) + " m", null],
+  ["s-yaw",   "o-yaw",   "yaw",   v => v + "°", null],
+  ["s-height","o-height","height",v => (v / 100).toFixed(2) + " m", null],
+  ["s-op",    "o-op",    "opacity", v => v + "%", updatePlaneShape]
+];
+
+sliders.forEach(([sid, oid, key, fmt, extra]) => {
+  const el = $(sid), out = $(oid);
+  el.value = settings[key];
+  out.textContent = fmt(settings[key]);
+  el.addEventListener("input", () => {
+    const v = Number(el.value);
+    settings[key] = v;
+    out.textContent = fmt(v);
+    if (extra) extra();
+    recomputeTransform();
+    saveSettings();
+  });
+});
+
+/* white → clear toggle */
+const knockBtn = $("t-knock");
+knockBtn.classList.toggle("on", settings.knockout);
+knockBtn.addEventListener("click", () => {
+  settings.knockout = !settings.knockout;
+  knockBtn.classList.toggle("on", settings.knockout);
+  saveSettings();
+  if (fileInput.files && fileInput.files[0]) loadImageFile(fileInput.files[0]);
+});
+
+/* place again from where you are standing */
+$("t-place").addEventListener("click", () => { pendingPlaceAt = performance.now(); });
+
+/* collapse the panel so the wall is unobstructed */
+const panel = $("panel"), toggleBtn = $("toggle");
+$("grab").addEventListener("click", () => {
+  panel.classList.toggle("up");
+  toggleBtn.textContent = panel.classList.contains("up") ? "Show" : "Hide";
+});
+
+goBtn.addEventListener("click", startAR);
+
+/* keep the wake lock alive if the user switches away and back */
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState === "visible" && session && !wakeLock) {
+    try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+  }
+});
+
+/* build the scene early so the canvas is ready before the session starts */
+buildScene();
+
+/* test hook: lets the placement maths be exercised without a headset */
+if (location.search.indexOf("debug") !== -1) {
+  window.__ws = {
+    THREE, settings,
+    setCamera(pos, quat) {
+      xrCamera = new THREE.PerspectiveCamera();
+      xrCamera.position.set(pos[0], pos[1], pos[2]);
+      xrCamera.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
+      xrCamera.updateMatrixWorld(true);
+    },
+    placeFromCamera, recomputeTransform, updatePlaneShape, applyTexture,
+    setSketch(canvas, aspect) { sketchCanvas = canvas; sketchAspect = aspect; applyTexture(); },
+    plane() { return plane; }
+  };
+}
+</script>
+</body>
+</html>
