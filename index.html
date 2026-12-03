@@ -54,7 +54,8 @@
 
   #tip{
     position:absolute; left:50%; transform:translateX(-50%);
-    top:calc(16px + env(safe-area-inset-top));
+    /* sits below Chrome's own full-screen banner instead of under it */
+    top:calc(76px + env(safe-area-inset-top));
     background:rgba(11,11,13,.82); border:1px solid rgba(200,150,62,.35);
     padding:9px 16px; border-radius:20px; font-size:13px; white-space:nowrap;
     max-width:calc(100% - 32px); overflow:hidden; text-overflow:ellipsis;
@@ -71,9 +72,10 @@
   #panel{
     position:absolute; left:0; right:0; bottom:0; pointer-events:auto;
     background:rgba(11,11,13,.94); border-top:1px solid rgba(200,150,62,.3);
-    padding:12px 18px calc(14px + env(safe-area-inset-bottom));
+    /* extra bottom space so nothing sits under Chrome's AR/exit bar */
+    padding:12px 18px calc(72px + env(safe-area-inset-bottom));
     display:flex; flex-direction:column; gap:12px;
-    max-height:76vh; overflow-y:auto; overscroll-behavior:contain;
+    max-height:80vh; overflow-y:auto; overscroll-behavior:contain;
   }
   /* the buttons never move or hide; only the sliders collapse */
   #panel.collapsed .rows{display:none}
@@ -151,6 +153,10 @@
   <div id="empty">No picture loaded.</div>
 
   <div id="panel">
+    <div class="actions">
+      <button class="act" id="t-place">Re-place</button>
+      <button class="act secondary" id="toggle">Hide sliders</button>
+    </div>
     <div class="rows" id="rows">
       <div class="row"><span>Size</span><input type="range" id="s-scale" min="10" max="400" value="150"><output id="o-scale"></output></div>
       <div class="row"><span>Closer / further</span><input type="range" id="s-nudge" min="-60" max="60" value="0"><output id="o-nudge"></output></div>
@@ -160,10 +166,6 @@
       <div class="toggles">
         <button class="tog on" id="t-knock">White background: clear</button>
       </div>
-    </div>
-    <div class="actions">
-      <button class="act" id="t-place">Re-place</button>
-      <button class="act secondary" id="toggle">Hide sliders</button>
     </div>
   </div>
 </div>
