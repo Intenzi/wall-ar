@@ -37,14 +37,25 @@ Settings are remembered between visits, so calibration is a nudge rather than a 
 ## Calibrating against a wall
 
 The picture is placed *relative to you*, not stuck onto a detected surface, so
-its distance is a guess at first. To line it up:
+its distance is a guess at first. The reliable way to find the right depth:
 
-1. Place it roughly, facing the wall.
-2. Stand at the distance you will actually work from.
-3. Adjust **Distance** until the size looks right against your wall.
-4. Fine-tune with **Size**, **Turn** and **Up / down**.
+1. Set **Size** to the real width you intend to paint, for example `1.50 m`.
+   That is the one number you actually know.
+2. Place the picture roughly where you want it.
+3. Stand at the distance you will work from, and **move the phone slowly side
+   to side**. This is the part that works.
+   - If the picture **slides against the wall** as you move, it is too close or
+     too far. Move **Distance** and try again.
+   - When the picture **stays locked to the same spot on the wall**, the depth
+     is right.
+4. Fine-tune with **Turn** and **Up / down**.
 
-It stays put after that, even if you walk away and come back.
+The side-to-side test is the honest answer to "is it on the wall or floating in
+front". A flat overlay on a phone screen gives no stereo depth, so parallax is
+the only real cue, and it is a very good one.
+
+If the phone happens to detect a real surface when you tap, the picture snaps
+straight onto it and the Distance slider updates to the measured value.
 
 ---
 

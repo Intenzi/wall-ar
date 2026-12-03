@@ -10,12 +10,14 @@
     --muted:#8b8578; --green:#5fd38a;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  /* pull-to-refresh has to be killed on the root scroller, not just body */
+  html{overscroll-behavior:none; overscroll-behavior-y:none; height:100%}
   html,body{
     margin:0; height:100%; overflow:hidden; background:var(--ink); color:var(--paper);
     font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-    -webkit-user-select:none; user-select:none;
-    /* stops pull-to-refresh and stray rubber-banding while dragging sliders */
-    overscroll-behavior:none; position:fixed; inset:0; width:100%;
+    -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+    overscroll-behavior:none; overscroll-behavior-y:none;
+    position:fixed; inset:0; width:100%;
     touch-action:manipulation;
   }
   canvas{position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none}
@@ -276,8 +278,9 @@ function knockOutWhite(img) {
    ========================================================================= */
 let renderer, scene, camera, xrCamera, plane, texture;
 let placed = false;
-let basePos = new THREE.Vector3();
-let baseQuat = new THREE.Quaternion();
+let originPos = new THREE.Vector3();                       // where she stood
+let originDir = new THREE.Vector3(0, 0, -1);               // where she was aiming
+let baseQuat = new THREE.Quaternion();                     // facing, fixed at placement
 let pendingPlaceAt = null;   // set by a tap, applied inside the render loop
 
 function buildScene() {
@@ -320,27 +323,61 @@ function updatePlaneShape() {
   plane.material.opacity = settings.opacity / 100;
 }
 
-/* Work out where the picture should sit, from the camera and the sliders. */
+/* Work out where the picture sits. Distance is applied here every time it
+   changes, sliding the picture along the line she placed it on. */
 function recomputeTransform() {
   if (!placed) return;
+
   const yawRad = settings.yaw * Math.PI / 180;
   const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, yawRad);
-  plane.quaternion.copy(q).multiply(baseQuat);      // world-space turn, then base facing
-  plane.position.copy(basePos);
+  plane.quaternion.copy(q).multiply(baseQuat);        // world turn, then base facing
+
+  plane.position.copy(originPos).addScaledVector(originDir, settings.dist / 100);
   plane.position.y += settings.height / 100;
 }
 
-/* Place the picture `dist` metres ahead along the view ray, standing upright. */
-function placeFromCamera() {
+/* Place the picture `dist` metres ahead along the view ray, standing upright.
+   If the phone is currently looking at a real surface, land exactly on it. */
+function placeFromCamera(frame) {
   const p = new THREE.Vector3().setFromMatrixPosition(xrCamera.matrixWorld);
   const q = new THREE.Quaternion().setFromRotationMatrix(xrCamera.matrixWorld);
   const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(q).normalize();
 
-  basePos.copy(p).add(dir.multiplyScalar(settings.dist / 100));
+  let metres = settings.dist / 100;
+  let snapped = false;
+
+  // a real surface under the crosshair beats guessing a distance
+  if (frame && hitSource) {
+    try {
+      const res = frame.getHitTestResults(hitSource);
+      if (res.length) {
+        const rp = renderer.xr.getReferenceSpace();
+        const pose = rp ? res[0].getPose(rp) : null;
+        if (pose) {
+          const t = pose.transform.position;
+          const hitPoint = new THREE.Vector3(t.x, t.y, t.z);
+          const d = p.distanceTo(hitPoint);
+          if (d > 0.3 && d < 5) { metres = d; snapped = true; }
+        }
+      }
+    } catch (e) {}
+  }
+
+  if (snapped) {
+    settings.dist = Math.round(metres * 100);
+    const distEl = $("s-dist");
+    if (distEl) { distEl.value = settings.dist; $("o-dist").textContent = metres.toFixed(2) + " m"; }
+    saveSettings();
+  }
+
+  originPos.copy(p);          // remembered so the distance slider can move it later
+  originDir.copy(dir);
+
+  const target = p.clone().addScaledVector(dir, metres);
 
   // face the viewer: a plane's normal is +Z, and lookAt() aims +Z at the target
   const holder = new THREE.Object3D();
-  holder.position.copy(basePos);
+  holder.position.copy(target);
   holder.lookAt(p);
   baseQuat.copy(holder.quaternion);
 
@@ -348,8 +385,11 @@ function placeFromCamera() {
   plane.visible = true;
   recomputeTransform();
   updatePlaneShape();
-  $("tip").textContent = "Nudge the sliders until it lines up with your wall";
-  $("tip").classList.add("good");
+
+  TIP.textContent = snapped
+    ? "Placed on the surface. Fine-tune with Size and Turn"
+    : "Slide Distance until the picture matches your wall";
+  TIP.classList.add("good");
 }
 
 /* =========================================================================
@@ -430,7 +470,7 @@ function render(time, frame) {
     // a tap sets this, and we act on it here so the camera matrix is current
     if (pendingPlaceAt !== null) {
       pendingPlaceAt = null;
-      placeFromCamera();
+      placeFromCamera(frame);
     }
 
     // Only touch the DOM a few times a second. Writing to the page on every
@@ -524,6 +564,15 @@ document.addEventListener("visibilitychange", async () => {
     try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
   }
 });
+
+/* Chrome on Android still fires pull-to-refresh from the top edge even with
+   overscroll-behavior set, and that reloads the page mid-demo. Block any
+   drag that isn't inside the control panel or the start screen. */
+document.addEventListener("touchmove", (e) => {
+  const t = e.target;
+  if (t && t.closest && (t.closest("#panel") || t.closest("#start"))) return;
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
 
 /* build the scene early so the canvas is ready before the session starts */
 buildScene();
