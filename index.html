@@ -153,7 +153,7 @@
   <div id="panel">
     <div class="rows" id="rows">
       <div class="row"><span>Size</span><input type="range" id="s-scale" min="10" max="400" value="150"><output id="o-scale"></output></div>
-      <div class="row"><span>Distance</span><input type="range" id="s-dist" min="30" max="500" value="150"><output id="o-dist"></output></div>
+      <div class="row"><span>Closer / further</span><input type="range" id="s-nudge" min="-60" max="60" value="0"><output id="o-nudge"></output></div>
       <div class="row"><span>Turn</span><input type="range" id="s-yaw" min="-45" max="45" value="0"><output id="o-yaw"></output></div>
       <div class="row"><span>Up / down</span><input type="range" id="s-height" min="-150" max="150" value="0"><output id="o-height"></output></div>
       <div class="row"><span>See-through</span><input type="range" id="s-op" min="5" max="100" value="55"><output id="o-op"></output></div>
@@ -162,7 +162,7 @@
       </div>
     </div>
     <div class="actions">
-      <button class="act" id="t-place">Place here</button>
+      <button class="act" id="t-place">Re-place</button>
       <button class="act secondary" id="toggle">Hide sliders</button>
     </div>
   </div>
@@ -178,19 +178,19 @@
    In plain terms, it does four things:
      1. loads your image and turns its white background see-through
      2. starts an AR session so the phone knows where it is in the room
-     3. drops the picture a set distance in front of you, standing upright
-     4. lets you nudge it, and remembers your settings next time
+     3. measures where the wall is by looking at it from two angles
+     4. lets you nudge the picture, and remembers your settings next time
    ========================================================================= */
 
 const $ = id => document.getElementById(id);
-const KEY = "wallsketch.v1";
+const KEY = "wallsketch.v2";
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 /* ---------- saved settings ---------- */
 const DEFAULTS = {
   scale: 150,      // 1.0 = one metre wide
-  dist: 150,       // how far in front of you it lands
+  nudge: 0,        // centimetres forward/back from the measured wall point
   yaw: 0,
   height: 0,
   opacity: 55,
@@ -278,10 +278,18 @@ function knockOutWhite(img) {
    ========================================================================= */
 let renderer, scene, camera, xrCamera, plane, texture;
 let placed = false;
-let originPos = new THREE.Vector3();                       // where she stood
-let originDir = new THREE.Vector3(0, 0, -1);               // where she was aiming
-let baseQuat = new THREE.Quaternion();                     // facing, fixed at placement
-let pendingPlaceAt = null;   // set by a tap, applied inside the render loop
+
+/* Where the picture is pinned. `wallPoint` is a real spot in the room, found
+   by looking at it from two angles. `wallNormal` points out of the wall,
+   towards whoever is looking. */
+let wallPoint = new THREE.Vector3();
+let wallNormal = new THREE.Vector3(0, 0, 1);
+let baseQuat = new THREE.Quaternion();
+
+/* Two sight lines, captured by two taps from two positions. */
+let rayA = null, rayB = null;
+let pendingTap = false;      // set on tap, handled inside the render loop
+let anchor = null;           // optional extra pinning, if the phone supports it
 
 function buildScene() {
   renderer = new THREE.WebGLRenderer({ canvas: $("gl"), alpha: true, antialias: false });
@@ -323,73 +331,125 @@ function updatePlaneShape() {
   plane.material.opacity = settings.opacity / 100;
 }
 
-/* Work out where the picture sits. Distance is applied here every time it
-   changes, sliding the picture along the line she placed it on. */
+/* ---------- where the picture sits ---------- */
 function recomputeTransform() {
   if (!placed) return;
 
   const yawRad = settings.yaw * Math.PI / 180;
   const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, yawRad);
-  plane.quaternion.copy(q).multiply(baseQuat);        // world turn, then base facing
+  plane.quaternion.copy(q).multiply(baseQuat);     // world turn, then the wall's facing
 
-  plane.position.copy(originPos).addScaledVector(originDir, settings.dist / 100);
+  // "closer / further" slides it straight out of the wall, towards the viewer
+  plane.position.copy(wallPoint).addScaledVector(wallNormal, settings.nudge / 100);
   plane.position.y += settings.height / 100;
 }
 
-/* Place the picture `dist` metres ahead along the view ray, standing upright.
-   If the phone is currently looking at a real surface, land exactly on it. */
-function placeFromCamera(frame) {
+/* ---------- reading where the phone is aiming ---------- */
+function currentRay() {
   const p = new THREE.Vector3().setFromMatrixPosition(xrCamera.matrixWorld);
   const q = new THREE.Quaternion().setFromRotationMatrix(xrCamera.matrixWorld);
-  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(q).normalize();
+  const d = new THREE.Vector3(0, 0, -1).applyQuaternion(q).normalize();
+  return { origin: p, dir: d };
+}
 
-  let metres = settings.dist / 100;
-  let snapped = false;
+/* Two sight lines at the same spot on the wall cross at that spot. The
+   crossing point is a real position in the room, which is how the depth of
+   the wall gets measured instead of guessed. Same trick as two eyes. */
+function intersectRays(a, b) {
+  const r = new THREE.Vector3().subVectors(a.origin, b.origin);
+  const A = a.dir.dot(a.dir);
+  const B = a.dir.dot(b.dir);
+  const C = b.dir.dot(b.dir);
+  const D = a.dir.dot(r);
+  const E = b.dir.dot(r);
+  const denom = A * C - B * B;
 
-  // a real surface under the crosshair beats guessing a distance
-  if (frame && hitSource) {
-    try {
-      const res = frame.getHitTestResults(hitSource);
-      if (res.length) {
-        const rp = renderer.xr.getReferenceSpace();
-        const pose = rp ? res[0].getPose(rp) : null;
-        if (pose) {
-          const t = pose.transform.position;
-          const hitPoint = new THREE.Vector3(t.x, t.y, t.z);
-          const d = p.distanceTo(hitPoint);
-          if (d > 0.3 && d < 5) { metres = d; snapped = true; }
-        }
-      }
-    } catch (e) {}
-  }
+  if (Math.abs(denom) < 0.03) return null;          // tapped from nearly the same spot
 
-  if (snapped) {
-    settings.dist = Math.round(metres * 100);
-    const distEl = $("s-dist");
-    if (distEl) { distEl.value = settings.dist; $("o-dist").textContent = metres.toFixed(2) + " m"; }
-    saveSettings();
-  }
+  const t1 = (B * E - C * D) / denom;
+  const t2 = (A * E - B * D) / denom;
+  if (t1 < 0.15 || t1 > 8 || t2 < 0.15 || t2 > 8) return null;
 
-  originPos.copy(p);          // remembered so the distance slider can move it later
-  originDir.copy(dir);
+  const p1 = a.origin.clone().addScaledVector(a.dir, t1);
+  const p2 = b.origin.clone().addScaledVector(b.dir, t2);
 
-  const target = p.clone().addScaledVector(dir, metres);
+  return {
+    point: p1.clone().add(p2).multiplyScalar(0.5),
+    gap: p1.distanceTo(p2),
+    normal: a.dir.clone().add(b.dir).normalize().negate()
+  };
+}
 
-  // face the viewer: a plane's normal is +Z, and lookAt() aims +Z at the target
-  const holder = new THREE.Object3D();
-  holder.position.copy(target);
-  holder.lookAt(p);
-  baseQuat.copy(holder.quaternion);
+/* ---------- pinning the picture to that point ---------- */
+function finishPlacement(hit) {
+  wallPoint.copy(hit.point);
+
+  const n = hit.normal.clone();
+  n.y = 0;                                          // walls stand upright
+  if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+  wallNormal.copy(n.normalize());
+
+  // build an upright frame: +Z out of the wall, +Y up
+  const up = new THREE.Vector3(0, 1, 0);
+  const xAxis = new THREE.Vector3().crossVectors(up, wallNormal).normalize();
+  const yAxis = new THREE.Vector3().crossVectors(wallNormal, xAxis).normalize();
+  baseQuat.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, wallNormal));
 
   placed = true;
   plane.visible = true;
   recomputeTransform();
   updatePlaneShape();
 
-  TIP.textContent = snapped
-    ? "Placed on the surface. Fine-tune with Size and Turn"
-    : "Slide Distance until the picture matches your wall";
+  const away = Math.round(hit.point.distanceTo(currentRay().origin) * 100);
+  TIP.textContent = "On the wall, about " + away + " cm away";
   TIP.classList.add("good");
+}
+
+/* First tap fixes one sight line. The second one, from a step to the side,
+   is what actually measures the wall. */
+function handleTap(frame) {
+  if (placed) return;
+
+  if (!rayA) {
+    rayA = currentRay();
+    TIP.textContent = "Step sideways, then tap the same spot";
+    return;
+  }
+
+  rayB = currentRay();
+  const hit = intersectRays(rayA, rayB);
+
+  if (!hit) {
+    rayA = null; rayB = null;
+    TIP.textContent = "Too close to the first spot. Step further and tap again";
+    return;
+  }
+
+  finishPlacement(hit);
+  tryPinWithAnchor(frame);
+}
+
+/* Optional: if the phone can hold a pose by itself, use that too. It is an
+   improvement, never a requirement, so every failure path is silent. */
+let anchorBias = null;
+function tryPinWithAnchor(frame) {
+  anchor = null; anchorBias = null;
+  try {
+    if (!frame || typeof frame.createAnchor !== "function") return;
+    if (!session.enabledFeatures || !session.enabledFeatures.includes("anchors")) return;
+
+    const rp = renderer.xr.getReferenceSpace();
+    if (!rp) return;
+
+    const p = wallPoint, q = baseQuat;
+    const out = frame.createAnchor(
+      new XRRigidTransform(
+        { x: p.x, y: p.y, z: p.z, w: 1 },
+        { x: q.x, y: q.y, z: q.z, w: q.w }
+      ), rp
+    );
+    if (out && out.then) out.then(a => { anchor = a; }).catch(() => { anchor = null; });
+  } catch (e) { anchor = null; anchorBias = null; }
 }
 
 /* =========================================================================
@@ -452,6 +512,8 @@ function onSessionEnd() {
   goBtn.disabled = !sketchCanvas;
   placed = false;
   plane.visible = false;
+  rayA = null; rayB = null;
+  anchor = null; anchorBias = null;
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
 
@@ -468,9 +530,24 @@ function render(time, frame) {
   // responding and the screen looks frozen.
   try {
     // a tap sets this, and we act on it here so the camera matrix is current
-    if (pendingPlaceAt !== null) {
-      pendingPlaceAt = null;
-      placeFromCamera(frame);
+    if (pendingTap) {
+      pendingTap = false;
+      handleTap(frame);
+    }
+
+    // if the phone is holding the pose itself, follow it
+    if (anchor && frame) {
+      try {
+        const rp = renderer.xr.getReferenceSpace();
+        const pose = rp ? frame.getPose(anchor.anchorSpace, rp) : null;
+        if (pose) {
+          const t = pose.transform.position;
+          const at = new THREE.Vector3(t.x, t.y, t.z);
+          if (!anchorBias) anchorBias = wallPoint.clone().sub(at);
+          wallPoint.copy(at).add(anchorBias);
+          recomputeTransform();
+        }
+      } catch (e) {}
     }
 
     // Only touch the DOM a few times a second. Writing to the page on every
@@ -493,8 +570,8 @@ function render(time, frame) {
         lastHit = surfaceNow;
       }
 
-      if (!placed) {
-        const t = surfaceNow ? "Wall found. Tap to place" : "Point at the wall, then tap";
+      if (!placed && !rayA) {
+        const t = surfaceNow ? "Wall found. Tap to place" : "Tap the wall where the picture should go";
         if (t !== lastTipText) { TIP.textContent = t; lastTipText = t; }
       }
     }
@@ -505,9 +582,9 @@ function render(time, frame) {
   try { renderer.render(scene, camera); } catch (e) {}
 }
 
-$("gl").addEventListener("pointerdown", e => {
-  if (!session) return;
-  if (!placed) { pendingPlaceAt = performance.now(); }
+$("gl").addEventListener("pointerdown", () => {
+  if (!session || placed) return;
+  pendingTap = true;
 });
 
 /* =========================================================================
@@ -515,7 +592,7 @@ $("gl").addEventListener("pointerdown", e => {
    ========================================================================= */
 const sliders = [
   ["s-scale", "o-scale", "scale", v => (v / 100).toFixed(2) + " m", updatePlaneShape],
-  ["s-dist",  "o-dist",  "dist",  v => (v / 100).toFixed(2) + " m", null],
+  ["s-nudge", "o-nudge", "nudge", v => (v > 0 ? "+" : "") + v + " cm", null],
   ["s-yaw",   "o-yaw",   "yaw",   v => v + "°", null],
   ["s-height","o-height","height",v => (v / 100).toFixed(2) + " m", null],
   ["s-op",    "o-op",    "opacity", v => v + "%", updatePlaneShape]
@@ -545,8 +622,16 @@ knockBtn.addEventListener("click", () => {
   if (fileInput.files && fileInput.files[0]) loadImageFile(fileInput.files[0]);
 });
 
-/* place again from where you are standing */
-$("t-place").addEventListener("click", () => { pendingPlaceAt = performance.now(); });
+/* start the placement over */
+$("t-place").addEventListener("click", () => {
+  placed = false;
+  plane.visible = false;
+  rayA = null; rayB = null;
+  anchor = null; anchorBias = null;
+  TIP.classList.remove("good");
+  TIP.textContent = "Tap the wall where the picture should go";
+  lastTipText = TIP.textContent;
+});
 
 /* collapse the sliders so the wall is unobstructed; the buttons stay put */
 const panel = $("panel"), toggleBtn = $("toggle");
@@ -577,20 +662,23 @@ document.addEventListener("touchmove", (e) => {
 /* build the scene early so the canvas is ready before the session starts */
 buildScene();
 
-/* test hook: lets the placement maths be exercised without a headset */
+/* test hook: lets the depth maths be exercised without a headset */
 if (location.search.indexOf("debug") !== -1) {
   window.__ws = {
-    THREE, settings,
+    THREE, settings, intersectRays, currentRay, finishPlacement, handleTap,
+    recomputeTransform, updatePlaneShape, applyTexture,
     setCamera(pos, quat) {
       xrCamera = new THREE.PerspectiveCamera();
       xrCamera.position.set(pos[0], pos[1], pos[2]);
       xrCamera.quaternion.set(quat[0], quat[1], quat[2], quat[3]);
       xrCamera.updateMatrixWorld(true);
     },
-    placeFromCamera, recomputeTransform, updatePlaneShape, applyTexture,
     setSketch(canvas, aspect) { sketchCanvas = canvas; sketchAspect = aspect; applyTexture(); },
     plane() { return plane; },
-    get pendingPlaceAt() { return pendingPlaceAt; }
+    get placed() { return placed; },
+    get wallPoint() { return wallPoint; },
+    get wallNormal() { return wallNormal; },
+    get rayA() { return rayA; }
   };
 }
 </script>

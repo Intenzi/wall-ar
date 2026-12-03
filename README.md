@@ -11,10 +11,26 @@ Built for an Android phone running Chrome. No app install, no printed markers.
 1. Open the link in **Chrome** on the Android phone.
 2. Tap the picture box and choose your sketch.
 3. Tap **Start AR**, allow the camera.
-4. Aim the phone at the wall and **tap once** to place the picture.
-5. Adjust with the sliders until the picture lines up with the wall.
+4. **Tap the wall once**, where you want the picture.
+5. **Take a step to the side and tap the same spot again.**
+6. It appears on the wall. Adjust **Size**, **Turn** and **Up / down**.
 
-That is the whole thing.
+That is the whole thing. The two taps are what measure how far away the wall is.
+
+---
+
+## Why two taps
+
+One tap only gives a direction, not a distance, so the picture would float in
+front of you with no way to tell how far. Two taps from two positions give two
+sight lines, and those lines cross at the wall. The crossing point is a real
+position in the room.
+
+That is how your eyes work out depth, and it is why this works on a plain
+painted wall with no markers and no surface detection.
+
+Tap from roughly symmetric positions, one step either side of the spot, for the
+most accurate result.
 
 ---
 
@@ -22,40 +38,19 @@ That is the whole thing.
 
 | Control | What it does |
 |---|---|
-| **Size** | How wide the picture is. `1.50 m` means 1.5 metres across on the wall. |
-| **Distance** | How far in front of you it lands when placed. |
-| **Turn** | Rotates the picture left or right, like straightening a frame. |
+| **Size** | How wide the picture is on the wall, in real metres. |
+| **Closer / further** | Nudges it a few cm out of the wall, or into it. |
+| **Turn** | Rotates it like straightening a frame. |
 | **Up / down** | Slides it vertically. |
-| **See-through** | How faint the picture is. Low values let the wall show through. |
-| **White → clear** | Makes the white background of a sketch disappear, so you get lines on the wall rather than a white sheet. |
-| **Place here** | Drops the picture again from wherever you are standing. |
+| **See-through** | How faint it is. Low values let the wall show through. |
+| **White background: clear** | Turns the white background of a sketch into transparency, so you get lines on the wall rather than a white sheet. |
+| **Re-place** | Starts over if you want it somewhere else. |
 
-Settings are remembered between visits, so calibration is a nudge rather than a setup.
+**Closer / further is a fine adjustment, not something you keep changing.** Set
+it once, if it is not quite sitting on the wall. The measured position is
+already correct; the slider is for minute corrections only.
 
----
-
-## Calibrating against a wall
-
-The picture is placed *relative to you*, not stuck onto a detected surface, so
-its distance is a guess at first. The reliable way to find the right depth:
-
-1. Set **Size** to the real width you intend to paint, for example `1.50 m`.
-   That is the one number you actually know.
-2. Place the picture roughly where you want it.
-3. Stand at the distance you will work from, and **move the phone slowly side
-   to side**. This is the part that works.
-   - If the picture **slides against the wall** as you move, it is too close or
-     too far. Move **Distance** and try again.
-   - When the picture **stays locked to the same spot on the wall**, the depth
-     is right.
-4. Fine-tune with **Turn** and **Up / down**.
-
-The side-to-side test is the honest answer to "is it on the wall or floating in
-front". A flat overlay on a phone screen gives no stereo depth, so parallax is
-the only real cue, and it is a very good one.
-
-If the phone happens to detect a real surface when you tap, the picture snaps
-straight onto it and the Distance slider updates to the measured value.
+Settings are remembered between visits.
 
 ---
 
@@ -63,27 +58,31 @@ straight onto it and the Distance slider updates to the measured value.
 
 - **Keep the screen awake.** It holds a wake lock, but do not lock the phone manually.
 - **Do not reload the page** mid-session. A reload starts a new AR session and the
-  placement is lost. Settings survive, so re-placing takes seconds.
+  placement is lost. Re-placing takes two taps.
 - **Needs light.** AR tracking fails in the dark.
-- **Ten minutes is fine.** Drift over that span is not visible. It would show up
-  over a multi-hour painting session, not a demo.
-- **The phone's world-tracking must stay alive.** If it fully loses tracking
-  (camera covered, very dark), the picture can jump.
+- **The picture is pinned to the room, not to you.** Walking around changes your
+  view of it, not where it is. That is the point.
+- **If it drifts or jumps:** the phone lost tracking. Tap **Re-place** and do the
+  two taps again. Takes about ten seconds.
+- **Ten minutes is fine.** Tracking drift over a demo is not visible.
 
 ---
 
-## How it works, in one paragraph
+## How it works
 
-The phone starts a WebXR `immersive-ar` session, which gives ARCore control of the
-camera and a fixed coordinate frame for the room. The sketch is drawn as a single
-flat plane in that frame, placed two metres ahead along the view ray and rotated to
-face the viewer. Because the frame is fixed, the plane stays where it was put while
-the camera moves. A hit test is used only to light up the reticle when a real
-surface is under the crosshair; placement itself does not depend on it, so a
-featureless wall is not a problem.
+The phone starts a WebXR `immersive-ar` session, which gives ARCore control of
+the camera and a fixed coordinate frame for the room. Each tap records a sight
+line: where the camera is, and which way it is pointing. The second sight line
+is intersected with the first, and the closest point between the two is where
+the wall is. That point becomes the picture's home.
 
-Roughly 500 lines in one file, `index.html`. Three sections: image processing,
-scene and placement, and the control panel.
+The picture is one flat plane in that frame, rotated to face out of the wall.
+Because the frame is fixed, it stays where it was put. If the phone offers
+anchors, the pose is handed to the device to hold even more firmly, but nothing
+depends on that working.
+
+Roughly 700 lines in one file, `index.html`. Three sections: image processing,
+depth and placement, and the control panel.
 
 ---
 
@@ -92,10 +91,19 @@ scene and placement, and the control panel.
 Open `index.html?debug` and use `window.__ws` in the console:
 
 ```js
-__ws.setCamera([0,1.5,0],[0,0,0,1]);   // pretend to stand 1.5 m up, facing -Z
-__ws.settings.dist = 200;               // 2 m ahead
-__ws.placeFromCamera();
-__ws.plane().position;                  // -> (0, 1.5, -2)
+const T = __ws.THREE;
+const aim = (pos, target) => {                 // stand at pos, look at target
+  const c = new T.PerspectiveCamera();
+  c.position.set(...pos); c.lookAt(new T.Vector3(...target)); c.updateMatrixWorld(true);
+  __ws.setCamera([c.position.x,c.position.y,c.position.z],
+                 [c.quaternion.x,c.quaternion.y,c.quaternion.z,c.quaternion.w]);
+};
+
+aim([-0.5, 1.5, 0], [0, 1.5, -2]); __ws.handleTap(null);   // first sight line
+aim([ 0.5, 1.5, 0], [0, 1.5, -2]); __ws.handleTap(null);   // second, from the side
+
+__ws.wallPoint;    // -> (0, 1.5, -2)
+__ws.wallNormal;   // -> (0, 0, 1)
 ```
 
-This exercises the placement maths, not the AR tracking, which needs a real device.
+This exercises the depth maths, not the AR tracking, which needs a real device.
